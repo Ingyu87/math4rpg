@@ -1,3 +1,4 @@
+import {portalFetch} from '../../server/portal';
 type GroupInput = {
   groupId: number;
   onlineCount: number;
@@ -57,8 +58,8 @@ function fallback(payload: GroupAnalysisRequest): GroupAnalysisResponse {
 }
 
 async function callGemini(apiKey: string, prompt: string) {
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
+  const res = await portalFetch(
+    'portal',
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -86,9 +87,9 @@ export default async function handler(req: any, res: any) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "POST만 지원합니다." });
   }
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.PORTAL_USAGE_TOKEN;
   if (!apiKey) {
-    return res.status(500).json({ error: "GEMINI_API_KEY가 설정되지 않았습니다." });
+    return res.status(500).json({ error: "PORTAL_USAGE_TOKEN가 설정되지 않았습니다." });
   }
   let body = req.body as unknown;
   if (typeof body === "string") {
