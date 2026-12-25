@@ -398,6 +398,7 @@ export default function StudentPage() {
   const [rankingScope, setRankingScope] = useState<RankingScope>("class");
   const [groupMembers, setGroupMembers] = useState<GroupMemberSummary[]>([]);
   const [isStateHydrated, setIsStateHydrated] = useState(false);
+  const hydratedEntry=useRef("");
   const joinedGroupRef = useRef<GroupId | null>(null);
   const playfieldRef = useRef<HTMLDivElement | null>(null);
   const particleCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -484,8 +485,13 @@ export default function StudentPage() {
       setCounts({ 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 });
       return;
     }
-    return subscribeGroupCounts(code, setCounts);
-  }, [classCode]);
+    if(joinedGroup)return;
+    let stop:(()=>void)|undefined;
+    const timer=window.setTimeout(()=>{
+      stop=subscribeGroupCounts(code, setCounts,()=>setMessage("모둠 인원을 확인하지 못했어요. 반코드와 연결 상태를 확인해 주세요."));
+    },300);
+    return ()=>{window.clearTimeout(timer);stop?.();};
+  }, [classCode,joinedGroup]);
 
   useEffect(() => {
     if (!joinedGroup) {
@@ -497,7 +503,7 @@ export default function StudentPage() {
       setGroupMembers([]);
       return;
     }
-    return subscribeGroupMembers(joinedGroup, code, setGroupMembers);
+    return subscribeGroupMembers(joinedGroup, code, setGroupMembers,()=>setMessage("모둠 명단을 불러오지 못했어요. 선생님에게 알려 주세요."));
   }, [joinedGroup, classCode]);
 
   useEffect(() => {
@@ -505,7 +511,7 @@ export default function StudentPage() {
       setLiveRankings(emptyLiveRankingsBundle());
       return;
     }
-    return subscribeOverallRankingsByClassCode(classCode.trim(), setLiveRankings);
+    return subscribeOverallRankingsByClassCode(classCode.trim(), setLiveRankings,()=>setMessage("우리 반 순위를 불러오지 못했어요. 선생님에게 알려 주세요."));
   }, [joinedGroup, classCode]);
 
   useEffect(() => {
@@ -546,12 +552,16 @@ export default function StudentPage() {
   useEffect(() => {
     let cancelled = false;
     if (!joinedGroup) {
+      hydratedEntry.current="";
       setIsStateHydrated(false);
       return () => {
         cancelled = true;
       };
     }
 
+    if(hydratedEntry.current===sessionUserId) {
+      setIsStateHydrated(true); return;
+    }
     (async () => {
       const persisted = await getStudentState(sessionUserId);
       if (cancelled) return;
@@ -571,7 +581,11 @@ export default function StudentPage() {
         setTotalCorrect(persisted.totalCorrect ?? 0);
       }
       setIsStateHydrated(true);
-    })();
+    })().catch(()=>{
+      if(cancelled)return;
+      setJoinedGroup(null);setIsStateHydrated(false);
+      setMessage("진도를 불러오지 못했어요. 반코드와 연결 상태를 확인하고 다시 들어와 주세요.");
+    });
 
     return () => {
       cancelled = true;
@@ -618,18 +632,20 @@ export default function StudentPage() {
   }, [battleDraftStorageKey, currentQuestion, subjectiveAnswer]);
 
   useEffect(() => {
-    if (!sessionUserId) return;
+    if (!sessionUserId || !joinedGroup) return;
     const r = dbRef(realtimeDb, `students/${sessionUserId}`);
     return onValue(r, (snap) => {
-      if (!snap.exists()) return;
       const gid = snap.val()?.groupId;
       if (joinedGroupRef.current != null && (gid === null || gid === undefined)) {
         setJoinedGroup(null);
         setMessage("교사에 의해 모둠에서 제외되었습니다.");
         pushToast("모둠에서 나왔어요.", "warning");
       }
+    },()=>{
+      setJoinedGroup(null);setIsStateHydrated(false);
+      setMessage("내 진도를 확인할 수 없어 게임을 멈췄어요. 선생님에게 알려 주세요.");
     });
-  }, [sessionUserId, pushToast]);
+  }, [sessionUserId, joinedGroup, pushToast]);
 
   const tryMove = useCallback(
     (event: KeyboardEvent) => {
@@ -833,8 +849,7 @@ export default function StudentPage() {
       localStorage.setItem("math4rpg_class_code", code);
       localStorage.setItem(STUDENT_LOGIN_ID_STORAGE_KEY, studentId);
       localStorage.setItem(LEGACY_USER_ID_STORAGE_KEY, studentId);
-      await joinGroup(selectedGroup, studentId, trimmed, code);
-      const persisted = await getStudentState(studentId);
+      const persisted = await joinGroup(selectedGroup, studentId, trimmed, code);
       const restoredLevel = persisted?.level ?? 1;
       const restoredProgress = Math.min(
         100,
@@ -850,22 +865,8 @@ export default function StudentPage() {
         setTotalAttempts(persisted.totalAttempts ?? 0);
         setTotalCorrect(persisted.totalCorrect ?? 0);
       }
+      hydratedEntry.current=studentId;
       setJoinedGroup(selectedGroup);
-      await syncStudentBattleState({
-        userId: studentId,
-        userName: trimmed,
-        classCode: code,
-        groupId: selectedGroup,
-        level: restoredLevel,
-        levelProgress: restoredProgress,
-        recentAccuracy: Math.min(100, Math.max(0, Math.round(Number(persisted?.recentAccuracy ?? 0)))),
-        totalAttempts: persisted?.totalAttempts ?? 0,
-        totalCorrect: persisted?.totalCorrect ?? 0,
-        wrongStreak: persisted?.wrongStreak ?? 0,
-        hp: persisted?.hp ?? 100,
-        appearanceTier: persisted?.appearanceTier ?? 1,
-        earnedItems: persisted?.earnedItems ?? [],
-      });
       {
         const pack = spawnWildMonsters(playerPos);
         seedMonsterVelocities(pack, monsterVelRef);
@@ -877,7 +878,8 @@ export default function StudentPage() {
         pushToast(`Lv${restoredLevel} 진도를 이어갑니다.`, "info");
       }
     } catch (error) {
-      const text = error instanceof Error ? error.message : "입장 실패";
+      const text = error instanceof Error && !/permission|denied|network/i.test(error.message) ?
+        error.message : "입장하지 못했어요. 반코드와 연결 상태를 확인하고 선생님에게 알려 주세요.";
       setMessage(text);
       pushToast(text, "warning");
     }
@@ -892,7 +894,12 @@ export default function StudentPage() {
 
   const handleLeave = async () => {
     if (!joinedGroup) return;
-    await leaveGroup(joinedGroup, sessionUserId, nickname || "학생");
+    try {
+      await leaveGroup(joinedGroup,sessionUserId,nickname || "학생");
+    } catch {
+      pushToast("퇴장 처리를 확인하지 못했어요. 연결을 확인하고 다시 시도해 주세요.","warning");
+      return;
+    }
     setJoinedGroup(null);
     setMessage(`${joinedGroup}모둠에서 퇴장했습니다.`);
     pushToast("모둠에서 나왔어요.", "info");
@@ -965,7 +972,7 @@ export default function StudentPage() {
             questionKind: currentQuestion.questionKind ?? "computation",
             achievementStandard: currentQuestion.achievementStandard,
           },
-        });
+        }).catch(()=>pushToast("이번 활동을 기록하지 못했어요. 선생님에게 알려 주세요.","warning"));
       }
 
       if (nextCorrect >= 15) {
@@ -1007,7 +1014,7 @@ export default function StudentPage() {
               classCode: classCode.trim(),
               groupId: joinedGroup,
               extra: { level: nextLevel },
-            });
+            }).catch(()=>pushToast("이번 활동을 기록하지 못했어요. 선생님에게 알려 주세요.","warning"));
           }
         } else {
           setCelebrationModal({
@@ -1033,7 +1040,7 @@ export default function StudentPage() {
               classCode: classCode.trim(),
               groupId: joinedGroup,
               extra: { level: 6 },
-            });
+            }).catch(()=>pushToast("이번 활동을 기록하지 못했어요. 선생님에게 알려 주세요.","warning"));
           }
         }
       }
@@ -1067,7 +1074,7 @@ export default function StudentPage() {
             questionKind: currentQuestion.questionKind ?? "computation",
             achievementStandard: currentQuestion.achievementStandard,
           },
-        });
+        }).catch(()=>pushToast("이번 활동을 기록하지 못했어요. 선생님에게 알려 주세요.","warning"));
       }
 
       if (nextWrong >= 3) {
@@ -1085,7 +1092,7 @@ export default function StudentPage() {
               classCode: classCode.trim(),
               groupId: joinedGroup,
               extra: { level: nextLevel },
-            });
+            }).catch(()=>pushToast("이번 활동을 기록하지 못했어요. 선생님에게 알려 주세요.","warning"));
           }
         } else {
           setWrongStreak(0);
@@ -1120,7 +1127,7 @@ export default function StudentPage() {
       hp,
       appearanceTier,
       earnedItems,
-    });
+    }).catch(()=>pushToast("진도를 저장하지 못했어요. 선생님에게 알려 주세요.","warning"));
   }, [
     joinedGroup,
     sessionUserId,
@@ -1136,6 +1143,7 @@ export default function StudentPage() {
     appearanceTier,
     earnedItems,
     isStateHydrated,
+    pushToast,
   ]);
 
   const displayMembers = useMemo((): GroupMemberSummary[] => {

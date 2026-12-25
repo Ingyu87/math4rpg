@@ -140,7 +140,7 @@ SVG는 반드시 256x256 뷰박스의 단일 캐릭터 이미지여야 한다.
 }
 
 학생 데이터:
-${JSON.stringify(payload, null, 2)}
+${JSON.stringify({ ...payload, studentName: "학생01" }, null, 2)}
 `;
 
   try {

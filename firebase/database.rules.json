@@ -5,7 +5,7 @@
     "classrooms": {
       "$classCode": {
         ".read": true,
-        ".write": "auth != null"
+        ".write": "auth != null && (!data.exists() || data.child('teacherUid').val() === auth.uid) && newData.child('teacherUid').val() === auth.uid"
       }
     },
     "teachers": {
@@ -15,27 +15,38 @@
       }
     },
     "students": {
-      ".read": true,
+      ".indexOn": [
+        "classCode"
+      ],
+      ".read": "query.orderByChild === 'classCode' && query.equalTo != null && query.limitToLast != null && query.limitToLast <= 121 && root.child('classrooms').child(query.equalTo).child('active').val() === true",
       "$studentUid": {
-        ".write": "auth != null || (!auth && newData.child('classCode').isString())"
+        ".read": true,
+        ".write": "(newData.child('classCode').isString() && root.child('classrooms').child(newData.child('classCode').val()).child('active').val() === true && (!data.exists() || data.child('classCode').val() === newData.child('classCode').val())) || (!newData.exists() && auth != null && data.exists() && root.child('classrooms').child(data.child('classCode').val()).child('teacherUid').val() === auth.uid)"
       }
     },
     "groups": {
       "$groupId": {
-        ".read": true,
-        ".write": true,
         "members": {
+          ".indexOn": [
+            "classCode"
+          ],
+          ".read": "query.orderByChild === 'classCode' && query.equalTo != null && query.limitToLast != null && query.limitToLast <= 121 && root.child('classrooms').child(query.equalTo).child('active').val() === true",
           "$studentUid": {
             ".read": true,
-            ".write": true
+            ".write": "!newData.exists() || (newData.child('classCode').isString() && root.child('classrooms').child(newData.child('classCode').val()).child('active').val() === true && (!data.exists() || data.child('classCode').val() === newData.child('classCode').val()))"
           }
         }
       }
     },
     "activityLogs": {
       "$groupId": {
-        ".read": "auth != null",
-        ".write": true
+        ".indexOn": [
+          "classCode"
+        ],
+        ".read": "auth != null && query.orderByChild === 'classCode' && query.equalTo != null && query.limitToLast != null && query.limitToLast <= 1001 && root.child('classrooms').child(query.equalTo).child('teacherUid').val() === auth.uid",
+        "$event": {
+          ".write": "(!data.exists() && newData.child('classCode').isString() && root.child('classrooms').child(newData.child('classCode').val()).child('active').val() === true && (!data.exists() || data.child('classCode').val() === newData.child('classCode').val())) || (!newData.exists() && auth != null && data.exists() && root.child('classrooms').child(data.child('classCode').val()).child('teacherUid').val() === auth.uid)"
+        }
       }
     }
   }

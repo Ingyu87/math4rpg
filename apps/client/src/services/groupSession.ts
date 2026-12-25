@@ -3,7 +3,7 @@ import {
   onValue,
   push,
   ref,
-  runTransaction,
+  orderByChild, equalTo, query, limitToLast,
   set,
   update,
   type Database,
@@ -41,33 +41,12 @@ export interface PersistedStudentState {
   earnedItems?: string[];
 }
 
-function groupCountRef(db: Database, groupId: GroupId) {
-  return ref(db, `groups/${groupId}/onlineCount`);
-}
-
 function memberRef(db: Database, groupId: GroupId, userId: string) {
   return ref(db, `groups/${groupId}/members/${userId}`);
 }
 
-function membersRootRef(db: Database, groupId: GroupId) {
-  return ref(db, `groups/${groupId}/members`);
-}
-
-function parseMembersMap(current: unknown): Record<string, GroupSessionInfo> {
-  if (current == null || typeof current !== "object" || Array.isArray(current)) {
-    return {};
-  }
-  return current as Record<string, GroupSessionInfo>;
-}
-
 function normalizeClassCode(value: unknown): string {
   return String(value ?? "").trim();
-}
-
-async function setOnlineCountFromMembers(groupId: GroupId) {
-  const snap = await get(membersRootRef(realtimeDb, groupId));
-  const n = snap.exists() ? Object.keys(snap.val() as object).length : 0;
-  await set(groupCountRef(realtimeDb, groupId), n);
 }
 
 async function pushActivityLog(payload: ActivityLogPayload) {
@@ -83,103 +62,51 @@ async function pushActivityLog(payload: ActivityLogPayload) {
   });
 }
 
-export async function joinGroup(
-  groupId: GroupId,
-  userId: string,
-  userName: string,
-  classCode: string,
-) {
-  const membersRoot = membersRootRef(realtimeDb, groupId);
-  const joinedAt = Date.now();
-  const session: GroupSessionInfo = {
-    userId,
-    userName,
-    classCode,
-    groupId,
-    joinedAt,
+export async function joinGroup(groupId:GroupId,userId:string,userName:string,classCode:string) {
+  const joinedAt=Date.now();
+  const session:GroupSessionInfo={userId,userName,classCode,groupId,joinedAt};
+  const existing=(await get(ref(realtimeDb,`students/${userId}`))).val();
+  if(existing?.classCode && existing.classCode!==classCode)throw new Error("다른 반에서 사용 중인 접속 코드예요. 내 반에서 쓸 새 코드를 정해 주세요.");
+  const changes:Record<string,unknown>={
+    [`groups/${groupId}/members/${userId}`]:session,
+    [`students/${userId}/userId`]:userId,
+    [`students/${userId}/name`]:userName,
+    [`students/${userId}/classCode`]:classCode,
+    [`students/${userId}/groupId`]:groupId,
+    [`students/${userId}/online`]:true,
+    [`students/${userId}/updatedAt`]:joinedAt,
+    [`activityLogs/${groupId}/${push(ref(realtimeDb,`activityLogs/${groupId}`)).key}`]:
+      {type:"JOIN_GROUP",userId,userName,classCode,groupId,at:joinedAt},
   };
-
-  await runTransaction(membersRoot, (current) => {
-    const cur = parseMembersMap(current);
-    const currentUser = cur[userId];
-    const next = { ...cur };
-
-    // 같은 반으로 재입장하는 경우는 기존 세션을 최신 정보로 갱신
-    if (currentUser && normalizeClassCode(currentUser.classCode) === normalizeClassCode(classCode)) {
-      next[userId] = session;
-      return next;
-    }
-
-    next[userId] = session;
-    return next;
-  });
-
-  await setOnlineCountFromMembers(groupId);
-
-  await update(ref(realtimeDb, `students/${userId}`), {
-    userId,
-    name: userName,
-    classCode,
-    groupId,
-    online: true,
-    updatedAt: Date.now(),
-  });
-  await pushActivityLog({
-    type: "JOIN_GROUP",
-    userId,
-    userName,
-    classCode,
-    groupId,
-  });
+  const previous=Number(existing?.groupId);
+  if(Number.isInteger(previous)&&previous>=1&&previous<=5&&previous!==groupId)
+    changes[`groups/${previous}/members/${userId}`]=null;
+  await update(ref(realtimeDb),changes);
+  return existing ? parseStudentState(existing) : null;
 }
 
-export async function leaveGroup(groupId: GroupId, userId: string, userName: string) {
-  const targetMemberRef = memberRef(realtimeDb, groupId, userId);
-  const snapshot = await get(targetMemberRef);
-  const membersRoot = membersRootRef(realtimeDb, groupId);
-
-  if (!snapshot.exists()) {
-    await update(ref(realtimeDb, `students/${userId}`), {
-      groupId: null,
-      online: false,
-      updatedAt: Date.now(),
-    });
-    await setOnlineCountFromMembers(groupId);
-    return;
-  }
-
-  const classCode = (snapshot.val() as { classCode?: string })?.classCode ?? "";
-
-  await runTransaction(membersRoot, (current) => {
-    const cur = parseMembersMap(current);
-    if (!cur[userId]) {
-      return cur;
-    }
-    const next = { ...cur };
-    delete next[userId];
-    return Object.keys(next).length === 0 ? null : next;
-  });
-
-  await setOnlineCountFromMembers(groupId);
-
-  await pushActivityLog({
-    type: "LEAVE_GROUP",
-    userId,
-    userName,
-    classCode,
-    groupId,
-  });
-  await update(ref(realtimeDb, `students/${userId}`), {
-    groupId: null,
-    online: false,
-    updatedAt: Date.now(),
+export async function leaveGroup(groupId:GroupId,userId:string,userName:string) {
+  const current=(await get(ref(realtimeDb,`students/${userId}`))).val();
+  if(!current||Number(current.groupId)!==groupId)return;
+  const classCode=String(current.classCode||"");
+  const at=Date.now();
+  await update(ref(realtimeDb),{
+    [`groups/${groupId}/members/${userId}`]:null,
+    [`students/${userId}/groupId`]:null,
+    [`students/${userId}/online`]:false,
+    [`students/${userId}/updatedAt`]:at,
+    [`activityLogs/${groupId}/${push(ref(realtimeDb,`activityLogs/${groupId}`)).key}`]:
+      {type:"LEAVE_GROUP",userId,userName,classCode,groupId,at}
   });
 }
 
 export async function getStudentState(userId: string): Promise<PersistedStudentState | null> {
   const snapshot = await get(ref(realtimeDb, `students/${userId}`));
   if (!snapshot.exists()) return null;
-  const value = snapshot.val() ?? {};
+  return parseStudentState(snapshot.val() ?? {});
+}
+
+function parseStudentState(value:Record<string,unknown>):PersistedStudentState {
   const level = Number(value.level ?? 1);
   const levelProgress = Number(value.levelProgress ?? 0);
   const fallbackCorrect = Math.max(
@@ -205,31 +132,33 @@ export async function getStudentState(userId: string): Promise<PersistedStudentS
   };
 }
 
-/** 드롭다운 현재 인원: 같은 반 기준 `members` 수 — `onlineCount`와 불일치해도 화면은 멤버 기준 */
+// Count only this class's members. onlineCount was shared by every class and
+// required an additional full member read plus a write on every join and leave.
+function membersIn(groupId:GroupId,classCode:string) {
+  return query(ref(realtimeDb,`groups/${groupId}/members`),orderByChild("classCode"),equalTo(classCode),limitToLast(121));
+}
+
 export function subscribeGroupCounts(
-  classCode: string,
-  callback: (counts: Record<number, number>) => void,
+  classCode:string,
+  callback:(counts:Record<number,number>)=>void,
+  failed:()=>void=()=>{},
 ) {
-  const countsRoot = ref(realtimeDb, "groups");
-  return onValue(countsRoot, (snapshot) => {
-    const raw = snapshot.val() ?? {};
-    const normalized = normalizeClassCode(classCode);
-    const countByClass = (groupNode: unknown) => {
-      if (!groupNode || typeof groupNode !== "object") return 0;
-      const members = (groupNode as { members?: unknown }).members;
-      if (!members || typeof members !== "object" || Array.isArray(members)) return 0;
-      return Object.values(members as Record<string, GroupSessionInfo>).filter(
-        (member) => normalizeClassCode(member?.classCode) === normalized,
-      ).length;
-    };
-    callback({
-      1: countByClass(raw?.["1"]),
-      2: countByClass(raw?.["2"]),
-      3: countByClass(raw?.["3"]),
-      4: countByClass(raw?.["4"]),
-      5: countByClass(raw?.["5"]),
-    });
-  });
+  const counts:Record<number,number>={1:0,2:0,3:0,4:0,5:0};
+  let closed=false;
+  const fail=()=>{
+    if(closed)return;
+    closed=true;
+    callback({1:0,2:0,3:0,4:0,5:0});
+    failed();
+    queueMicrotask(()=>stops.forEach(stop=>stop()));
+  };
+  const stops=([1,2,3,4,5] as GroupId[]).map(gid=>onValue(membersIn(gid,classCode),snap=>{
+    if(closed)return;
+    if(snap.size>120)return fail();
+    counts[gid]=snap.size;
+    callback({...counts});
+  },fail));
+  return ()=>{closed=true;stops.forEach(stop=>stop());};
 }
 
 export type GroupMemberSummary = {
@@ -243,9 +172,11 @@ export function subscribeGroupMembers(
   groupId: GroupId,
   classCode: string,
   callback: (members: GroupMemberSummary[]) => void,
+  failed:()=>void=()=>{},
 ) {
-  const membersRoot = ref(realtimeDb, `groups/${groupId}/members`);
+  const membersRoot = membersIn(groupId,classCode);
   return onValue(membersRoot, (snapshot) => {
+    if(snapshot.size>120){callback([]);failed();return;}
     const raw = snapshot.val() ?? {};
     const list: GroupMemberSummary[] = Object.entries(raw).map(([userId, value]) => {
       const v = value as { userName?: string; joinedAt?: number; classCode?: string };
@@ -258,7 +189,7 @@ export function subscribeGroupMembers(
     }).filter((entry): entry is GroupMemberSummary => entry != null);
     list.sort((a, b) => a.joinedAt - b.joinedAt);
     callback(list);
-  });
+  },()=>{callback([]);failed();});
 }
 
 export async function syncStudentBattleState(input: {

@@ -4,8 +4,8 @@ import {
   ref,
   runTransaction,
   update,
-  remove,
-  set,
+  query, orderByChild, equalTo, limitToLast,
+  type DataSnapshot,
   type Unsubscribe,
 } from "firebase/database";
 import { getAchievementByLevel } from "../config/achievement";
@@ -104,18 +104,31 @@ function toStudentStatus(userId: string, value: any): StudentStatus {
   };
 }
 
+const classLimit = 120;
+const groups: GroupId[] = [1,2,3,4,5];
+const logLimit = 1000;
+const byClass = (path:string,code:string,limit:number) => {
+  if (!isValidClassCode(code)) throw new Error("반코드를 확인해 주세요.");
+  return query(ref(realtimeDb,path),orderByChild("classCode"),equalTo(code),limitToLast(limit));
+};
+
+function observeStudents(classCode:string, read:(snapshot:DataSnapshot)=>void, fail:()=>void) {
+  return onValue(byClass("students",classCode,classLimit+1), snapshot=>{
+    if (snapshot.size>classLimit) { fail(); return; }
+    read(snapshot);
+  },fail);
+}
+
 export function subscribeStudentsByClassCode(
-  classCode: string,
-  callback: (students: StudentStatus[]) => void,
-): Unsubscribe {
-  const studentsRef = ref(realtimeDb, "students");
-  return onValue(studentsRef, (snapshot) => {
+  classCode:string,
+  callback:(students:StudentStatus[])=>void,
+  failed:()=>void=()=>{},
+):Unsubscribe {
+  return observeStudents(classCode, snapshot=>{
     const raw = snapshot.val() ?? {};
-    const filtered = Object.entries(raw)
-      .filter(([, value]) => (value as any)?.classCode === classCode)
-      .map(([userId, value]) => toStudentStatus(userId, value));
-    callback(filtered);
-  });
+    callback(Object.entries(raw).filter(([,v])=>(v as {classCode?:string})?.classCode===classCode)
+      .map(([id,data])=>toStudentStatus(id,data)));
+  },()=>{callback([]);failed();});
 }
 
 /** 같은 반·해당 게임 레벨에 머문 학생만 모아, 성취율(levelProgress) 순으로 정렬한 실시간 랭킹 */
@@ -189,9 +202,9 @@ function sortRankingEntries(
 export function subscribeOverallRankingsByClassCode(
   classCode: string,
   callback: (bundle: LiveRankingsBundle) => void,
+  failed:()=>void=()=>{},
 ): Unsubscribe {
-  const studentsRef = ref(realtimeDb, "students");
-  return onValue(studentsRef, (snapshot) => {
+  return observeStudents(classCode, (snapshot) => {
     const raw = snapshot.val() ?? {};
     const entries: LevelRankingEntry[] = [];
     for (const [userId, value] of Object.entries(raw)) {
@@ -224,7 +237,7 @@ export function subscribeOverallRankingsByClassCode(
       perGroupOverall[gid] = sorted.filter((e) => e.groupId === gid).slice(0, RANKING_TOP_N);
     }
     callback({ classOverall: sorted.slice(0, RANKING_TOP_N), perGroupOverall });
-  });
+  },()=>{callback(emptyLiveRankingsBundle());failed();});
 }
 
 function toActivityLog(groupId: GroupId, id: string, value: any): ActivityLog {
@@ -268,150 +281,60 @@ export function collectActivityLogsForClass(raw: unknown, classCode: string): Ac
   return merged;
 }
 
-/** 관리자 일괄 리포트용: 구독 제한 없이 해당 반 로그 전체 조회 */
-export async function fetchAllActivityLogsForClass(classCode: string): Promise<ActivityLog[]> {
-  if (!isValidClassCode(classCode)) {
-    throw new Error("유효한 반코드가 아닙니다.");
-  }
-  const snapshot = await get(ref(realtimeDb, "activityLogs"));
-  return collectActivityLogsForClass(snapshot.val(), classCode);
+/** 보고서와 초기화에만 전체 기록이 필요하다. 일부만 읽고 전체로 오인하지 않도록 검사한다. */
+export async function fetchAllActivityLogsForClass(classCode:string):Promise<ActivityLog[]> {
+  const rows=await Promise.all(groups.map(async gid=>{
+    const snapshot=await get(byClass(`activityLogs/${gid}`,classCode,logLimit+1));
+    if (snapshot.size>logLimit) throw new Error("한 모둠에 기록이 1,000건을 넘었습니다. 일부만 처리하지 않도록 작업을 멈췄습니다.");
+    return [gid,snapshot.val()];
+  }));
+  return collectActivityLogsForClass(Object.fromEntries(rows),classCode);
 }
 
-export function subscribeActivityLogsByClassCode(
-  classCode: string,
-  callback: (logs: ActivityLog[]) => void,
-): Unsubscribe {
-  const rootRef = ref(realtimeDb, "activityLogs");
-  return onValue(rootRef, (snapshot) => {
-    const merged = collectActivityLogsForClass(snapshot.val(), classCode);
-    callback(merged.slice(0, 50));
+export function subscribeActivityLogsByClassCode(classCode:string,callback:(logs:ActivityLog[])=>void,failed:()=>void=()=>{}):Unsubscribe {
+  const live: Record<number,unknown>={};
+  let denied=false;
+  const stops=groups.map(gid=>onValue(byClass(`activityLogs/${gid}`,classCode,50),snap=>{
+    if(denied)return;
+    live[gid]=snap.val();
+    if(Object.keys(live).length===groups.length)callback(collectActivityLogsForClass(live,classCode).slice(0,50));
+  },()=>{
+    if(denied)return;
+    denied=true; callback([]);failed();
+    queueMicrotask(()=>stops.forEach(stop=>stop()));
+  }));
+  return ()=>{denied=true;stops.forEach(stop=>stop());};
+}
+
+// Read and validate both result sets before one all-or-nothing multi-location update.
+async function clearClass(classCode:string,selection?:Set<string>){
+  const students=await get(byClass("students",classCode,classLimit+1));
+  if(students.size>classLimit)throw new Error("반 명단이 120명을 넘었습니다. 삭제하지 않았습니다.");
+  const logs=await fetchAllActivityLogsForClass(classCode);
+  const changes:Record<string,null>={};
+  let deletedStudents=0,removedLogs=0;
+  students.forEach(student=>{
+    const value=student.val(),id=student.key;
+    if(!id||value?.classCode!==classCode||(selection&&!selection.has(id)))return;
+    changes[`students/${id}`]=null;
+    const group=parseStudentGroupId(value.groupId);
+    if(group)changes[`groups/${group}/members/${id}`]=null;
+    deletedStudents++;
   });
+  for(const log of logs){
+    if(selection&&!selection.has(log.userId))continue;
+    changes[`activityLogs/${log.groupId}/${log.id}`]=null;
+    removedLogs++;
+  }
+  if(Object.keys(changes).length)await update(ref(realtimeDb),changes);
+  return {deletedStudents,removedLogs};
 }
 
-/** 관리자용: 반 활동로그 + 학생 성취수준(학습 상태) 초기화 */
-export async function resetClassProgressAndActivity(classCode: string): Promise<{
-  removedStudents: number;
-  removedLogs: number;
-}> {
-  if (!isValidClassCode(classCode)) {
-    throw new Error("유효한 반코드가 아닙니다.");
-  }
-
-  const studentsSnap = await get(ref(realtimeDb, "students"));
-  const studentsRaw = (studentsSnap.val() ?? {}) as Record<string, any>;
-  const studentRemovals: Promise<void>[] = [];
-  const touchedGroupIds = new Set<number>();
-  let removedStudents = 0;
-  for (const [userId, value] of Object.entries(studentsRaw)) {
-    if (String(value?.classCode ?? "") !== classCode) continue;
-    removedStudents += 1;
-    const gid = Number(value?.groupId ?? 0);
-    if (Number.isInteger(gid) && gid >= 1 && gid <= 5) {
-      touchedGroupIds.add(gid);
-      studentRemovals.push(remove(ref(realtimeDb, `groups/${gid}/members/${userId}`)));
-    }
-    studentRemovals.push(remove(ref(realtimeDb, `students/${userId}`)));
-  }
-
-  if (studentRemovals.length > 0) {
-    await Promise.all(studentRemovals);
-  }
-
-  if (touchedGroupIds.size > 0) {
-    await Promise.all(
-      [...touchedGroupIds].map(async (gid) => {
-        const membersSnap = await get(ref(realtimeDb, `groups/${gid}/members`));
-        const count = membersSnap.exists() ? Object.keys(membersSnap.val() as object).length : 0;
-        await set(ref(realtimeDb, `groups/${gid}/onlineCount`), count);
-      }),
-    );
-  }
-
-  const logsSnap = await get(ref(realtimeDb, "activityLogs"));
-  const logsRaw = (logsSnap.val() ?? {}) as Record<string, Record<string, any>>;
-  const logRemovals: Promise<void>[] = [];
-  let removedLogs = 0;
-  for (const gid of ["1", "2", "3", "4", "5"]) {
-    const groupLogs = logsRaw[gid] ?? {};
-    for (const [logId, logValue] of Object.entries(groupLogs)) {
-      if (String(logValue?.classCode ?? "") !== classCode) continue;
-      removedLogs += 1;
-      logRemovals.push(remove(ref(realtimeDb, `activityLogs/${gid}/${logId}`)));
-    }
-  }
-  if (logRemovals.length > 0) {
-    await Promise.all(logRemovals);
-  }
-
-  return { removedStudents, removedLogs };
+export async function resetClassProgressAndActivity(classCode:string){
+  const {deletedStudents:removedStudents,removedLogs}=await clearClass(classCode);
+  return {removedStudents,removedLogs};
 }
-
-/** 선택한 학생의 RTDB 레코드(학생 노드·모둠 멤버·해당 반 활동로그) 삭제 */
-export async function deleteStudentsFromClass(
-  classCode: string,
-  studentUserIds: string[],
-): Promise<{ deletedStudents: number; removedLogs: number }> {
-  if (!isValidClassCode(classCode)) {
-    throw new Error("유효한 반코드가 아닙니다.");
-  }
-  const unique = [...new Set(studentUserIds.map((id) => String(id).trim()).filter(Boolean))];
-  if (unique.length === 0) {
-    return { deletedStudents: 0, removedLogs: 0 };
-  }
-
-  const studentsSnap = await get(ref(realtimeDb, "students"));
-  const studentsRaw = (studentsSnap.val() ?? {}) as Record<string, unknown>;
-  const touchedGroupIds = new Set<number>();
-  const studentRemovals: Promise<void>[] = [];
-  let deletedStudents = 0;
-
-  for (const userId of unique) {
-    const value = studentsRaw[userId];
-    if (!value || typeof value !== "object" || String((value as { classCode?: string }).classCode ?? "") !== classCode) {
-      continue;
-    }
-    deletedStudents += 1;
-    const gid = Number((value as { groupId?: unknown }).groupId ?? 0);
-    if (Number.isInteger(gid) && gid >= 1 && gid <= 5) {
-      touchedGroupIds.add(gid);
-      studentRemovals.push(remove(ref(realtimeDb, `groups/${gid}/members/${userId}`)));
-    }
-    studentRemovals.push(remove(ref(realtimeDb, `students/${userId}`)));
-  }
-
-  if (studentRemovals.length > 0) {
-    await Promise.all(studentRemovals);
-  }
-
-  if (touchedGroupIds.size > 0) {
-    await Promise.all(
-      [...touchedGroupIds].map(async (gid) => {
-        const membersSnap = await get(ref(realtimeDb, `groups/${gid}/members`));
-        const count = membersSnap.exists() ? Object.keys(membersSnap.val() as object).length : 0;
-        await set(ref(realtimeDb, `groups/${gid}/onlineCount`), count);
-      }),
-    );
-  }
-
-  const idSet = new Set(unique);
-  const logsSnap = await get(ref(realtimeDb, "activityLogs"));
-  const logsRaw = (logsSnap.val() ?? {}) as Record<string, Record<string, unknown>>;
-  const logRemovals: Promise<void>[] = [];
-  let removedLogs = 0;
-  for (const gid of ["1", "2", "3", "4", "5"]) {
-    const groupLogs = logsRaw[gid] ?? {};
-    for (const [logId, logValue] of Object.entries(groupLogs)) {
-      if (!logValue || typeof logValue !== "object") continue;
-      const v = logValue as { classCode?: string; userId?: string };
-      if (String(v?.classCode ?? "") !== classCode) continue;
-      if (!idSet.has(String(v?.userId ?? ""))) continue;
-      removedLogs += 1;
-      logRemovals.push(remove(ref(realtimeDb, `activityLogs/${gid}/${logId}`)));
-    }
-  }
-  if (logRemovals.length > 0) {
-    await Promise.all(logRemovals);
-  }
-
-  return { deletedStudents, removedLogs };
+export async function deleteStudentsFromClass(classCode:string,studentUserIds:string[]){
+  const selected=new Set(studentUserIds.map(id=>id.trim()).filter(Boolean));
+  return selected.size?clearClass(classCode,selected):{deletedStudents:0,removedLogs:0};
 }

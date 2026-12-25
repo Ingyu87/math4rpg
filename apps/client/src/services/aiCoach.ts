@@ -61,7 +61,7 @@ export async function generateAiStudentReport(payload: {
 }): Promise<AiStudentReport> {
   const data = await postJson<typeof payload, { report: AiStudentReport }>(
     "/api/ai/student-report",
-    payload,
+    { ...payload, studentName: "학생01" },
   );
   return data.report;
 }
@@ -79,7 +79,7 @@ export async function generateAiFinalReport(payload: {
 }): Promise<AiFinalReport> {
   const data = await postJson<typeof payload, { report: AiFinalReport }>(
     "/api/ai/final-report",
-    payload,
+    { ...payload, studentName: "학생01" },
   );
   return data.report;
 }
@@ -96,7 +96,7 @@ export async function generateAiGroupAnalysis(payload: {
 }): Promise<AiGroupAnalysis> {
   const data = await postJson<typeof payload, { report: AiGroupAnalysis }>(
     "/api/ai/group-analysis",
-    payload,
+    { ...payload, classCode: "학급01" },
   );
   return data.report;
 }

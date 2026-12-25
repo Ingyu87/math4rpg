@@ -94,20 +94,26 @@ export default function AdminPage() {
   useEffect(() => {
     if (!adminUser?.uid || !adminUser.email) {
       setClassCode("");
+      setStudents([]); setActivityLogs([]); setAdminGroupMsg("");
       return;
     }
     localStorage.setItem("math4rpg_user_mode", "admin");
-    ensureTeacherClassCode(adminUser.uid, adminUser.email).then(setClassCode);
+    let active=true;
+    setClassCode(""); setStudents([]); setActivityLogs([]); setAdminGroupMsg("");
+    void ensureTeacherClassCode(adminUser.uid, adminUser.email)
+      .then(code=>{if(active)setClassCode(code);})
+      .catch(()=>{if(active)setAdminGroupMsg("반코드를 확인하지 못했습니다. 교사 계정과 연결 상태를 확인해 주세요.");});
+    return ()=>{active=false;};
   }, [adminUser?.uid, adminUser?.email]);
 
   useEffect(() => {
     if (!classCode) return;
-    return subscribeStudentsByClassCode(classCode, setStudents);
+    return subscribeStudentsByClassCode(classCode, setStudents,()=>setAdminGroupMsg("명단을 불러오지 못했습니다. 반 접근 권한과 학생 수(최대 120명)를 확인해 주세요."));
   }, [classCode]);
 
   useEffect(() => {
     if (!classCode) return;
-    return subscribeActivityLogsByClassCode(classCode, setActivityLogs);
+    return subscribeActivityLogsByClassCode(classCode, setActivityLogs,()=>setAdminGroupMsg("활동 기록을 불러오지 못했습니다. 담당 교사 계정과 반 접근 권한을 확인해 주세요."));
   }, [classCode]);
 
   const groups: GroupStatus[] = useMemo(() => {

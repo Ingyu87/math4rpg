@@ -132,7 +132,7 @@ export default async function handler(req: any, res: any) {
 }
 
 학생 데이터:
-${JSON.stringify(payload, null, 2)}
+${JSON.stringify({ ...payload, studentName: "학생01" }, null, 2)}
 `;
 
   try {
