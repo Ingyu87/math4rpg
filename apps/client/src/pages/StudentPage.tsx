@@ -1,4 +1,5 @@
-import { onValue, ref as dbRef } from "firebase/database";
+import {budgetedValue} from '../subscriptionBudget';
+import {  ref as dbRef } from "firebase/database";
 import { motion } from "framer-motion";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { realtimeDb } from "../config/firebase";
@@ -634,7 +635,7 @@ export default function StudentPage() {
   useEffect(() => {
     if (!sessionUserId || !joinedGroup) return;
     const r = dbRef(realtimeDb, `students/${sessionUserId}`);
-    return onValue(r, (snap) => {
+    return budgetedValue(r, (snap) => {
       const gid = snap.val()?.groupId;
       if (joinedGroupRef.current != null && (gid === null || gid === undefined)) {
         setJoinedGroup(null);

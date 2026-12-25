@@ -1,6 +1,7 @@
+import {budgetedValue} from '../subscriptionBudget';
 import {
   get,
-  onValue,
+  
   ref,
   runTransaction,
   update,
@@ -113,7 +114,7 @@ const byClass = (path:string,code:string,limit:number) => {
 };
 
 function observeStudents(classCode:string, read:(snapshot:DataSnapshot)=>void, fail:()=>void) {
-  return onValue(byClass("students",classCode,classLimit+1), snapshot=>{
+  return budgetedValue(byClass("students",classCode,classLimit+1), snapshot=>{
     if (snapshot.size>classLimit) { fail(); return; }
     read(snapshot);
   },fail);
@@ -294,7 +295,7 @@ export async function fetchAllActivityLogsForClass(classCode:string):Promise<Act
 export function subscribeActivityLogsByClassCode(classCode:string,callback:(logs:ActivityLog[])=>void,failed:()=>void=()=>{}):Unsubscribe {
   const live: Record<number,unknown>={};
   let denied=false;
-  const stops=groups.map(gid=>onValue(byClass(`activityLogs/${gid}`,classCode,50),snap=>{
+  const stops=groups.map(gid=>budgetedValue(byClass(`activityLogs/${gid}`,classCode,50),snap=>{
     if(denied)return;
     live[gid]=snap.val();
     if(Object.keys(live).length===groups.length)callback(collectActivityLogsForClass(live,classCode).slice(0,50));

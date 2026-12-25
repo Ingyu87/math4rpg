@@ -1,6 +1,7 @@
+import {budgetedValue} from '../subscriptionBudget';
 import {
   get,
-  onValue,
+  
   push,
   ref,
   orderByChild, equalTo, query, limitToLast,
@@ -152,7 +153,7 @@ export function subscribeGroupCounts(
     failed();
     queueMicrotask(()=>stops.forEach(stop=>stop()));
   };
-  const stops=([1,2,3,4,5] as GroupId[]).map(gid=>onValue(membersIn(gid,classCode),snap=>{
+  const stops=([1,2,3,4,5] as GroupId[]).map(gid=>budgetedValue(membersIn(gid,classCode),snap=>{
     if(closed)return;
     if(snap.size>120)return fail();
     counts[gid]=snap.size;
@@ -175,7 +176,7 @@ export function subscribeGroupMembers(
   failed:()=>void=()=>{},
 ) {
   const membersRoot = membersIn(groupId,classCode);
-  return onValue(membersRoot, (snapshot) => {
+  return budgetedValue(membersRoot, (snapshot) => {
     if(snapshot.size>120){callback([]);failed();return;}
     const raw = snapshot.val() ?? {};
     const list: GroupMemberSummary[] = Object.entries(raw).map(([userId, value]) => {

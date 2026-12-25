@@ -385,6 +385,25 @@
   box-shadow: 0 4px 0 #d9eab1;
 }
 
+@media (max-width: 640px) {
+  .app-header {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .app-header .nav-links {
+    flex: 0 0 auto;
+    margin-inline-start: auto;
+    gap: 6px;
+  }
+
+  .app-header .nav-links a {
+    white-space: nowrap;
+    font-size: 14px;
+    padding-inline: 12px;
+  }
+}
+
 .page-card {
   background: linear-gradient(180deg, #fffef8 0%, #ffffff 100%);
   border: 3px solid #f0e5bf;
