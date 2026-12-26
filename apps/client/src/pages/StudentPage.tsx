@@ -402,6 +402,7 @@ export default function StudentPage() {
   const hydratedEntry=useRef("");
   const joinedGroupRef = useRef<GroupId | null>(null);
   const playfieldRef = useRef<HTMLDivElement | null>(null);
+  const [heldDirection, setHeldDirection] = useState<string | null>(null);
   const particleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const particleFrameRef = useRef<number | null>(null);
   const particlesRef = useRef<Particle[]>([]);
@@ -648,15 +649,25 @@ export default function StudentPage() {
     });
   }, [sessionUserId, joinedGroup, pushToast]);
 
+  useEffect(() => {
+    const frame = playfieldRef.current?.parentElement;
+    if (!joinedGroup || !frame) return;
+    const resize = () => frame.style.setProperty("--forest-scale", String(frame.clientWidth / WORLD_WIDTH));
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, [joinedGroup]);
+
   const tryMove = useCallback(
-    (event: KeyboardEvent) => {
+    (code: string, event?: KeyboardEvent) => {
       if (celebrationOpenRef.current) return;
       if (!joinedGroupRef.current || currentQuestion || isCleared) return;
       const step = 12;
       let dx = 0;
       let dy = 0;
       let nextFacing: Facing = "down";
-      switch (event.code) {
+      switch (code) {
         case "ArrowUp":
         case "KeyW":
           dy = -step;
@@ -680,8 +691,8 @@ export default function StudentPage() {
         default:
           return;
       }
-      event.preventDefault();
-      event.stopPropagation();
+      event?.preventDefault();
+      event?.stopPropagation();
       setPlayerPos((prev) => {
         const x = Math.max(
           ENTITY_SIZE / 2,
@@ -706,11 +717,22 @@ export default function StudentPage() {
   useEffect(() => {
     if (!joinedGroup || currentQuestion || isCleared) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      tryMove(e);
+      tryMove(e.code, e);
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [joinedGroup, currentQuestion, isCleared, tryMove]);
+
+  useEffect(() => {
+    if (!heldDirection || !joinedGroup || currentQuestion || isCleared || celebrationModal) return;
+    const stop = () => setHeldDirection(null);
+    const timer = window.setInterval(() => tryMove(heldDirection), 130);
+    window.addEventListener("blur", stop);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("blur", stop);
+    };
+  }, [heldDirection, joinedGroup, currentQuestion, isCleared, celebrationModal, tryMove]);
 
   useEffect(() => {
     if (!joinedGroup || currentQuestion) return;
@@ -798,6 +820,7 @@ export default function StudentPage() {
       (m) => Math.hypot(playerPos.x - m.x, playerPos.y - m.y) < 38,
     );
     if (hit) {
+      setHeldDirection(null);
       const question = pickRandomQuestion(playerLevel);
       setCurrentQuestion(question);
       setBattleFeedback("");
@@ -902,6 +925,7 @@ export default function StudentPage() {
       return;
     }
     setJoinedGroup(null);
+    setHeldDirection(null);
     setMessage(`${joinedGroup}모둠에서 퇴장했습니다.`);
     pushToast("모둠에서 나왔어요.", "info");
   };
@@ -1055,6 +1079,14 @@ export default function StudentPage() {
       }));
       const nextWrong = wrongStreak + 1;
       setWrongStreak(nextWrong);
+      // 오답 직후 같은 몬스터와 다시 부딪혀 다음 문제가 열리지 않도록 거리를 둔다.
+      const placed = wildMonsters.filter((m) => Math.hypot(playerPos.x - m.x, playerPos.y - m.y) >= 38);
+      setWildMonsters(wildMonsters.map((monster) => {
+        if (placed.includes(monster)) return monster;
+        const moved = { ...monster, ...randomMonsterPosition(playerPos, placed) };
+        placed.push(moved);
+        return moved;
+      }));
       setHp((prev) => Math.max(0, prev - 20));
       setBattleFeedback(
         `오답! 데미지 -20 / 정답: ${currentQuestion.answer.replaceAll("...", " ... ")}`,
@@ -1642,6 +1674,32 @@ export default function StudentPage() {
                     {forestScene}
                   </div>
                 </div>
+                <div className="forest-controls" role="group" aria-label="캐릭터 이동">
+                  {([
+                    ["ArrowLeft", "왼쪽으로", "←"],
+                    ["ArrowUp", "위로", "↑"],
+                    ["ArrowDown", "아래로", "↓"],
+                    ["ArrowRight", "오른쪽으로", "→"],
+                  ] as const).map(([code, label, arrow]) => (
+                    <button
+                      key={code}
+                      type="button"
+                      aria-label={`${label} 이동`}
+                      data-move={code}
+                      disabled={!!currentQuestion || !!celebrationModal || isCleared}
+                      onPointerDown={(event) => {
+                        if (!event.isPrimary || event.button !== 0) return;
+                        event.currentTarget.setPointerCapture(event.pointerId);
+                        setHeldDirection(code);
+                        tryMove(code);
+                      }}
+                      onLostPointerCapture={() => setHeldDirection(null)}
+                      onClick={(event) => { if (event.detail === 0) tryMove(code); }}
+                    >
+                      {arrow}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           )}
@@ -1758,8 +1816,8 @@ export default function StudentPage() {
                 <details className="game-help-details game-help-details--in-ranking">
                   <summary>조작 안내</summary>
                   <NpcBubble speaker="콩돌">
-                    캐릭터는 위·아래·좌·우 4방향으로 걷고, 방향키(또는 WASD)로 이동해 몬스터를 만나면
-                    전투가 시작돼요! (플레이 영역을 한 번 누른 뒤 이동해 보세요.)
+                    키보드 방향키나 WASD로 걸어 보세요. 터치 화면에서는 숲 아래 화살표를 누르면 돼요.
+                    몬스터를 만나면 전투가 시작돼요!
                   </NpcBubble>
                 </details>
               </motion.aside>

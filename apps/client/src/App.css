@@ -280,28 +280,6 @@
   min-height: 180px;
 }
 
-/* 입장 후: 논리 640×320 유지, 남는 가로폭에 맞춰 확대(옆 빈 칸 없음). 아래쪽 .game-world--solo보다 구체적으로 둠 */
-.student-page-layout .student-page-col--play .game-world.game-world--solo {
-  width: 640px;
-  height: 320px;
-  max-width: none;
-  margin: 4px auto 0;
-  transform-origin: top center;
-  transform: scaleX(1.5) scaleY(2);
-}
-
-@media (max-width: 960px) {
-  .student-page-layout .student-page-col--play .game-world.game-world--solo {
-    transform: scale(clamp(0.88, calc((100vw - 28px) / 640), 1.55));
-  }
-}
-
-.student-page-layout .party-game-scale--solo {
-  min-height: 0;
-  height: 680px;
-  max-height: none;
-}
-
 .student-page-layout .party-layout--split .party-game-scale {
   min-height: 160px;
   height: min(34dvh, 280px);
@@ -1122,27 +1100,53 @@ select {
 }
 
 .party-game-scale--solo {
-  height: auto;
-  overflow: visible;
-  /* min-height를 크게 두면 transform만 적용된 게임 박스 아래에 레이아웃 빈칸이 커짐 */
-  min-height: 0;
+  position: relative;
+  aspect-ratio: 2 / 1;
+  overflow: hidden;
+  box-shadow: 0 5px 0 #98c86a;
 }
 
-/* 논리 좌표는 640×320 유지, 화면에 맞게 시각 확대 */
-.game-world--solo {
+/* 충돌 판정과 같은 640×320 좌표계를 유지하며 실제 게임 칸 너비에 맞춘다. */
+.student-page-layout .game-world.game-world--solo {
+  position: absolute;
+  inset: 0 auto auto 0;
   width: 640px;
   height: 320px;
   max-width: none;
-  margin-top: 0;
-  margin-left: auto;
-  margin-right: auto;
-  transform-origin: top center;
-  transform: scale(clamp(0.92, calc((100vw - 72px) / 640), 1.45));
+  margin: 0;
+  transform-origin: top left;
+  transform: scale(var(--forest-scale, 1));
 }
 
-@media (min-width: 900px) {
-  .game-world--solo {
-    transform: scale(clamp(1.1, calc((min(100vw, 1200px) - 220px) / 640), 1.55));
+.forest-controls {
+  display: none;
+}
+
+@media (any-pointer: coarse), (max-width: 960px) {
+  .forest-controls {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 16px;
+  }
+
+  .forest-controls button {
+    min-height: 48px;
+    padding: 0;
+    border: 2px solid #9bbb61;
+    background: linear-gradient(#fcffe8, #d6f39c);
+    box-shadow: 0 4px 0 #799b42;
+    color: #344f18;
+    font-size: 24px;
+    font-weight: 800;
+    touch-action: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  .forest-controls button:active {
+    transform: translateY(3px);
+    box-shadow: 0 1px 0 #799b42;
   }
 }
 
