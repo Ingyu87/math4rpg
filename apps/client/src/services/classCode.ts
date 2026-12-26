@@ -72,9 +72,8 @@ export async function ensureTeacherClassCode(teacherUid: string, teacherEmail: s
 
 export async function classCodeExists(classCode: string) {
   if (!isValidClassCode(classCode)) return false;
-  const snap = await get(ref(realtimeDb, `classrooms/${classCode}`));
-  if (!snap.exists()) return false;
-  return snap.val()?.active !== false;
+  const snap = await get(ref(realtimeDb, `classrooms/${classCode}/active`));
+  return snap.val() === true;
 }
 
 /** RTDB `groupId`가 null·빈값이면 모둠 미참가 (`?? 1`이면 퇴장 후에도 1모둠로 잘못 표시됨) */

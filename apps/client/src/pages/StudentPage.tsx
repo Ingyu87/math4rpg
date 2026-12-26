@@ -217,6 +217,7 @@ function randomItem() {
 }
 
 const ITEM_DROP_CHANCE = 0.1;
+const ITEM_CAPACITY = 128;
 const MAX_ITEMS_PER_LEVEL = 3;
 
 function shouldDropItem() {
@@ -844,6 +845,10 @@ export default function StudentPage() {
       setMessage("닉네임을 먼저 입력해 주세요.");
       return;
     }
+    if (trimmed.length > 80) {
+      setMessage("닉네임은 80자 이내로 입력해 주세요.");
+      return;
+    }
     const idRaw = studentLoginId.trim();
     if (!idRaw) {
       setMessage("내 접속 코드를 입력해 주세요. (다시 들어올 때도 같은 코드를 쓰면 이어하기 됩니다.)");
@@ -952,7 +957,8 @@ export default function StudentPage() {
       setWrongStreak(0);
       const levelDropCount = levelItemDrops[playerLevel] ?? 0;
       const canDropByLevel = levelDropCount < MAX_ITEMS_PER_LEVEL;
-      const droppedItem = canDropByLevel && shouldDropItem() ? randomItem() : null;
+      const warehouseFull = earnedItems.length >= ITEM_CAPACITY;
+      const droppedItem = !warehouseFull && canDropByLevel && shouldDropItem() ? randomItem() : null;
       if (droppedItem) {
         setEarnedItems((prev) => [...prev, droppedItem]);
         setLevelItemDrops((prev) => ({
@@ -965,14 +971,18 @@ export default function StudentPage() {
       setBattleFeedback(
         droppedItem
           ? `정답! 몬스터 처치 성공 (+${droppedItem}) / ${currentQuestion.explanation}`
-          : canDropByLevel
+          : warehouseFull
+            ? `정답! 아이템 창고가 가득 찼어요. / ${currentQuestion.explanation}`
+            : canDropByLevel
             ? `정답! 몬스터 처치 성공 (이번에는 아이템 없음) / ${currentQuestion.explanation}`
             : `정답! 몬스터 처치 성공 (이 레벨 아이템은 최대 ${MAX_ITEMS_PER_LEVEL}개 획득 완료) / ${currentQuestion.explanation}`,
       );
       pushToast(
         droppedItem
           ? `정답! ${droppedItem} 획득`
-          : canDropByLevel
+          : warehouseFull
+            ? "정답! 아이템 창고가 가득 찼어요."
+            : canDropByLevel
             ? "정답! 이번에는 아이템이 드랍되지 않았어요."
             : `정답! 이 레벨 아이템은 최대 ${MAX_ITEMS_PER_LEVEL}개까지 획득할 수 있어요.`,
         "success",
@@ -1427,7 +1437,8 @@ export default function StudentPage() {
                 className="forest-gate-input"
                 value={nickname}
                 onChange={(e) => setNickname(e.target.value)}
-                placeholder="이름을 적어 주세요"
+                maxLength={80}
+                placeholder="별명을 적어 주세요"
                 autoComplete="nickname"
               />
             </label>
